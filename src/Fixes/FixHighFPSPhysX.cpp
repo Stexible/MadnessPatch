@@ -834,6 +834,10 @@ static void __fastcall PhysXParticleTick_Hook(uint32_t* psys, void*, float Delta
 
 	ParticleSystemPoses& st = it->second;
 	const int32_t count = std::min(st.stepped, static_cast<int32_t>(psys[11]));
+	if (count > 0 && blendedParticles.capacity() < static_cast<size_t>(count))
+	{
+		blendedParticles.reserve(static_cast<size_t>(count));
+	}
 	blendedParticles.clear();
 	for (int32_t i = 0; i < count; i++)
 	{
