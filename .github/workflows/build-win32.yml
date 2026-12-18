@@ -1,0 +1,46 @@
+name: Build MadnessPatch (Win32)
+
+on:
+  push:
+    branches:
+      - rx570-optimization
+    paths:
+      - 'src/**'
+      - 'include/**'
+      - 'lib/**'
+      - 'MadnessPatch/**'
+      - 'MadnessPatch.sln'
+      - '.github/workflows/build-win32.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Build Release Win32 DLL
+        shell: pwsh
+        run: msbuild MadnessPatch.sln /m /t:Build /p:Configuration=Release /p:Platform=x86 /p:PlatformToolset=v145 /verbosity:minimal
+
+      - name: Stage build output
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item bin/Release/dinput8.dll dist/
+          Copy-Item MadnessPatch/MadnessPatch.ini dist/
+
+      - name: Upload DLL artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MadnessPatch-rx570-optimization-Win32
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
