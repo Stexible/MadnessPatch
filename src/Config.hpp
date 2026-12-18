@@ -84,6 +84,7 @@ inline bool ImprovedBinkVideo = false;
 inline int ForceMSAA = 0;
 inline float SSAAScale = 1.0f;
 inline bool AdaptivePhysXMemory = false;
+inline bool PhysicsDiagnostics = true;
 
 inline void ReadConfig()
 {
@@ -176,6 +177,7 @@ inline void ReadConfig()
 	ForceMSAA = std::clamp(IniHelper::ReadInteger("Graphics", "ForceMSAA", -1), -1, 16);
 	SSAAScale = std::clamp(IniHelper::ReadFloat("Graphics", "SSAAScale", 1.0f), 1.0f, 4.0f);
 	AdaptivePhysXMemory = IniHelper::ReadInteger("Graphics", "AdaptivePhysXMemory", 1) == 1;
+	PhysicsDiagnostics = IniHelper::ReadInteger("Debug", "PhysicsDiagnostics", 1) == 1;
 
 	if (UseSDLControllerInput)
 	{
