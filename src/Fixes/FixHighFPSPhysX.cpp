@@ -43,6 +43,82 @@ static float sceneDrift = 0.0f; // the game time they ran, over what this frame'
 static uint32_t particleStep = 0;
 static float particleAlpha = 1.0f;
 
+static std::atomic<uint64_t> diagWorldCalls{ 0 };
+static std::atomic<uint64_t> diagPhysicsSteps{ 0 };
+static std::atomic<uint64_t> diagParticleSyncCalls{ 0 };
+static std::atomic<uint64_t> diagParticlesFetched{ 0 };
+static std::atomic<uint64_t> diagParticleTickCalls{ 0 };
+static std::atomic<uint64_t> diagParticlesTicked{ 0 };
+static std::atomic<uint64_t> diagParticlesBlended{ 0 };
+static std::atomic<uint64_t> diagClothCalls{ 0 };
+static std::atomic<uint64_t> diagClothVertices{ 0 };
+static std::atomic<uint64_t> diagSkinCalls{ 0 };
+static std::atomic<uint64_t> diagSkinPositionVertices{ 0 };
+static std::atomic<uint64_t> diagSkinNormalVertices{ 0 };
+static std::atomic<uint64_t> diagSoftBodyVertices{ 0 };
+
+static void FlushPhysicsDiagnostics()
+{
+	if (!PhysicsDiagnostics)
+		return;
+
+	static ULONGLONG lastFlush = GetTickCount64();
+	static ULONGLONG totalSeconds = 0;
+	static volatile LONG flushLock = 0;
+	const ULONGLONG now = GetTickCount64();
+	if (now - lastFlush < 1000 || InterlockedCompareExchange(&flushLock, 1, 0) != 0)
+		return;
+
+	const ULONGLONG elapsed = now - lastFlush;
+	lastFlush = now;
+	const auto world = diagWorldCalls.exchange(0);
+	const auto steps = diagPhysicsSteps.exchange(0);
+	const auto syncCalls = diagParticleSyncCalls.exchange(0);
+	const auto fetched = diagParticlesFetched.exchange(0);
+	const auto tickCalls = diagParticleTickCalls.exchange(0);
+	const auto ticked = diagParticlesTicked.exchange(0);
+	const auto blended = diagParticlesBlended.exchange(0);
+	const auto clothCalls = diagClothCalls.exchange(0);
+	const auto clothVerts = diagClothVertices.exchange(0);
+	const auto skinCalls = diagSkinCalls.exchange(0);
+	const auto skinPos = diagSkinPositionVertices.exchange(0);
+	const auto skinNorm = diagSkinNormalVertices.exchange(0);
+	const auto softVerts = diagSoftBodyVertices.exchange(0);
+
+	char line[1024];
+	const int length = sprintf_s(line,
+		"[%llu ms] world=%llu steps=%llu alpha=%.3f | particle_sync=%llu fetched=%llu particle_tick=%llu ticked=%llu blended=%llu | cloth_calls=%llu cloth_vertices=%llu | skin_calls=%llu cloth_pos_vertices=%llu cloth_normal_vertices=%llu softbody_vertices=%llu\r\n",
+		static_cast<unsigned long long>(totalSeconds += elapsed),
+		static_cast<unsigned long long>(world),
+		static_cast<unsigned long long>(steps),
+		g_State.physSceneAlpha,
+		static_cast<unsigned long long>(syncCalls),
+		static_cast<unsigned long long>(fetched),
+		static_cast<unsigned long long>(tickCalls),
+		static_cast<unsigned long long>(ticked),
+		static_cast<unsigned long long>(blended),
+		static_cast<unsigned long long>(clothCalls),
+		static_cast<unsigned long long>(clothVerts),
+		static_cast<unsigned long long>(skinCalls),
+		static_cast<unsigned long long>(skinPos),
+		static_cast<unsigned long long>(skinNorm),
+		static_cast<unsigned long long>(softVerts));
+
+	if (length > 0)
+	{
+		const std::string path = SystemHelper::GetModulePath() + "\\MadnessPatch-Physics.log";
+		HANDLE file = CreateFileA(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (file != INVALID_HANDLE_VALUE)
+		{
+			DWORD written = 0;
+			WriteFile(file, line, static_cast<DWORD>(length), &written, nullptr);
+			CloseHandle(file);
+		}
+	}
+
+	InterlockedExchange(&flushLock, 0);
+}
+
 static bool StillThere(const GravityActor& g)
 {
 	TArray<UObject*>* objects = UObject::GObjObjects();
@@ -76,6 +152,11 @@ static void __fastcall AddRBGravAndDamping_Hook(AActor* actor, void*)
 
 static void __fastcall TickWorldRBPhys_Hook(UWorld* world, void*, float DeltaSeconds)
 {
+	if (PhysicsDiagnostics)
+	{
+		diagWorldCalls.fetch_add(1, std::memory_order_relaxed);
+		FlushPhysicsDiagnostics();
+	}
 	bool rolling = BeforeRBPhysTick();
 	particleStep = g_State.physSceneStep;
 	particleAlpha = g_State.physSceneAlpha;
@@ -134,6 +215,9 @@ static void __fastcall TickWorldRBPhys_Hook(UWorld* world, void*, float DeltaSec
 		});
 		sceneSinceStep = steps > 0 ? 0.0f : sceneSinceStep + frameTime;
 	}
+
+	if (PhysicsDiagnostics && steps > 0)
+		diagPhysicsSteps.fetch_add(static_cast<uint64_t>(steps), std::memory_order_relaxed);
 
 	if (steps > 0)
 	{
@@ -483,6 +567,11 @@ static void __fastcall ApexBoneWrite_Hook(uint32_t* thisPtr, int, int* data, uin
 
 static void __fastcall ApexClothWrite_Hook(uint32_t* thisPtr, int, uint8_t* data, uint32_t firstVertex, uint32_t numVerts)
 {
+	if (PhysicsDiagnostics)
+	{
+		diagClothCalls.fetch_add(1, std::memory_order_relaxed);
+		diagClothVertices.fetch_add(numVerts, std::memory_order_relaxed);
+	}
 	float* srcPos = *reinterpret_cast<float**>(data);
 	uint32_t srcStride = *reinterpret_cast<uint32_t*>(data + 4);
 	uint32_t maxVerts = thisPtr[8];
@@ -683,8 +772,17 @@ static void RestoreSkelVerts(TArray<FVector>& verts)
 
 static void* __fastcall SkelMeshCPUSkinData_Hook(void* dynamicData, void*, USkeletalMeshComponent* skelComp, int32_t lodIndex, void* activeMorphs, void* decalRequiredBones)
 {
+	if (PhysicsDiagnostics)
+		diagSkinCalls.fetch_add(1, std::memory_order_relaxed);
 	if (!skelComp || !g_State.physSceneStepped)
 		return SkelMeshCPUSkinData.unsafe_thiscall<void*>(dynamicData, skelComp, lodIndex, activeMorphs, decalRequiredBones);
+
+	if (PhysicsDiagnostics)
+	{
+		diagSkinPositionVertices.fetch_add(skelComp->ClothMeshPosData.size(), std::memory_order_relaxed);
+		diagSkinNormalVertices.fetch_add(skelComp->ClothMeshNormalData.size(), std::memory_order_relaxed);
+		diagSoftBodyVertices.fetch_add(skelComp->SoftBodyTetraPosData.size(), std::memory_order_relaxed);
+	}
 
 	const bool cloth = skelComp->ClothSim.Dummy && BlendSkelVerts(skelComp->ClothMeshPosData, false);
 	const bool clothNormals = skelComp->ClothSim.Dummy && skelComp->ClothMeshNormalData.size() == skelComp->ClothMeshPosData.size() && BlendSkelVerts(skelComp->ClothMeshNormalData, true);
@@ -747,6 +845,11 @@ static ParticlePose* ParticlePoseOf(ParticleSystemPoses& st, uint32_t id)
 static void __fastcall PhysXParticleSync_Hook(uint32_t* psys, void*)
 {
 	const int32_t fetched = static_cast<int32_t>(psys[11]);
+	if (PhysicsDiagnostics)
+	{
+		diagParticleSyncCalls.fetch_add(1, std::memory_order_relaxed);
+		if (fetched > 0) diagParticlesFetched.fetch_add(static_cast<uint64_t>(fetched), std::memory_order_relaxed);
+	}
 	PhysXParticleSync.unsafe_thiscall<void>(psys);
 
 	auto* particles = reinterpret_cast<PhysXParticle*>(psys[3]);
@@ -819,6 +922,8 @@ static void __fastcall PhysXParticleSync_Hook(uint32_t* psys, void*)
 
 static void __fastcall PhysXParticleTick_Hook(uint32_t* psys, void*, float DeltaTime)
 {
+	if (PhysicsDiagnostics)
+		diagParticleTickCalls.fetch_add(1, std::memory_order_relaxed);
 	auto it = particlePoses.end();
 	if (g_State.physSceneStepped && particleAlpha < 1.0f)
 	{
@@ -834,6 +939,8 @@ static void __fastcall PhysXParticleTick_Hook(uint32_t* psys, void*, float Delta
 
 	ParticleSystemPoses& st = it->second;
 	const int32_t count = std::min(st.stepped, static_cast<int32_t>(psys[11]));
+	if (PhysicsDiagnostics && count > 0)
+		diagParticlesTicked.fetch_add(static_cast<uint64_t>(count), std::memory_order_relaxed);
 	if (count > 0 && blendedParticles.capacity() < static_cast<size_t>(count))
 	{
 		blendedParticles.reserve(static_cast<size_t>(count));
@@ -853,6 +960,9 @@ static void __fastcall PhysXParticleTick_Hook(uint32_t* psys, void*, float Delta
 		p.Vel = pose.prevVel + (pose.currVel - pose.prevVel) * particleAlpha;
 		blendedParticles.push_back(i);
 	}
+
+	if (PhysicsDiagnostics && !blendedParticles.empty())
+		diagParticlesBlended.fetch_add(blendedParticles.size(), std::memory_order_relaxed);
 
 	PhysXParticleTick.unsafe_thiscall<void>(psys, DeltaTime);
 
