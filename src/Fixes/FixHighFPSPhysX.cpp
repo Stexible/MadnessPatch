@@ -50,10 +50,6 @@ static std::atomic<uint64_t> diagParticlesFetched{ 0 };
 static std::atomic<uint64_t> diagParticleTickCalls{ 0 };
 static std::atomic<uint64_t> diagParticlesTicked{ 0 };
 static std::atomic<uint64_t> diagParticlesBlended{ 0 };
-static std::atomic<uint64_t> diagParticleBlendCalls{ 0 };
-static std::atomic<uint64_t> diagParticlePrepQpc{ 0 };
-static std::atomic<uint64_t> diagParticleOriginalQpc{ 0 };
-static std::atomic<uint64_t> diagParticleRestoreQpc{ 0 };
 static std::atomic<uint64_t> diagClothCalls{ 0 };
 static std::atomic<uint64_t> diagClothVertices{ 0 };
 static std::atomic<uint64_t> diagSkinCalls{ 0 };
@@ -61,153 +57,66 @@ static std::atomic<uint64_t> diagSkinPositionVertices{ 0 };
 static std::atomic<uint64_t> diagSkinNormalVertices{ 0 };
 static std::atomic<uint64_t> diagSoftBodyVertices{ 0 };
 
-struct PhysicsDiagSample
-{
-	ULONGLONG startMs = 0, endMs = 0;
-	uint64_t world = 0, steps = 0, syncCalls = 0, fetched = 0;
-	uint64_t tickCalls = 0, ticked = 0, blended = 0, blendCalls = 0;
-	uint64_t prepQpc = 0, originalQpc = 0, restoreQpc = 0;
-	uint64_t clothCalls = 0, clothVerts = 0, skinCalls = 0;
-	uint64_t skinPos = 0, skinNorm = 0, softVerts = 0;
-};
-
-static constexpr size_t PhysicsDiagHistorySize = 3;
-static PhysicsDiagSample physicsDiagHistory[PhysicsDiagHistorySize]{};
-static size_t physicsDiagHistoryNext = 0;
-static size_t physicsDiagHistoryCount = 0;
-static ULONGLONG physicsDiagSampleStart = GetTickCount64();
-
-static uint64_t PhysicsDiagQpc()
-{
-	LARGE_INTEGER value{};
-	QueryPerformanceCounter(&value);
-	return static_cast<uint64_t>(value.QuadPart);
-}
-
-static PhysicsDiagSample TakePhysicsDiagSample(ULONGLONG now)
-{
-	PhysicsDiagSample sample{};
-	sample.startMs = physicsDiagSampleStart;
-	sample.endMs = now;
-	physicsDiagSampleStart = now;
-
-	sample.world = diagWorldCalls.exchange(0, std::memory_order_relaxed);
-	sample.steps = diagPhysicsSteps.exchange(0, std::memory_order_relaxed);
-	sample.syncCalls = diagParticleSyncCalls.exchange(0, std::memory_order_relaxed);
-	sample.fetched = diagParticlesFetched.exchange(0, std::memory_order_relaxed);
-	sample.tickCalls = diagParticleTickCalls.exchange(0, std::memory_order_relaxed);
-	sample.ticked = diagParticlesTicked.exchange(0, std::memory_order_relaxed);
-	sample.blended = diagParticlesBlended.exchange(0, std::memory_order_relaxed);
-	sample.blendCalls = diagParticleBlendCalls.exchange(0, std::memory_order_relaxed);
-	sample.prepQpc = diagParticlePrepQpc.exchange(0, std::memory_order_relaxed);
-	sample.originalQpc = diagParticleOriginalQpc.exchange(0, std::memory_order_relaxed);
-	sample.restoreQpc = diagParticleRestoreQpc.exchange(0, std::memory_order_relaxed);
-	sample.clothCalls = diagClothCalls.exchange(0, std::memory_order_relaxed);
-	sample.clothVerts = diagClothVertices.exchange(0, std::memory_order_relaxed);
-	sample.skinCalls = diagSkinCalls.exchange(0, std::memory_order_relaxed);
-	sample.skinPos = diagSkinPositionVertices.exchange(0, std::memory_order_relaxed);
-	sample.skinNorm = diagSkinNormalVertices.exchange(0, std::memory_order_relaxed);
-	sample.softVerts = diagSoftBodyVertices.exchange(0, std::memory_order_relaxed);
-	return sample;
-}
-
-static void SamplePhysicsDiagnostics(ULONGLONG now)
-{
-	if (now - physicsDiagSampleStart < 1000)
-		return;
-
-	PhysicsDiagSample sample = TakePhysicsDiagSample(now);
-	physicsDiagHistory[physicsDiagHistoryNext] = sample;
-	physicsDiagHistoryNext = (physicsDiagHistoryNext + 1) % PhysicsDiagHistorySize;
-	physicsDiagHistoryCount = std::min(physicsDiagHistoryCount + 1, PhysicsDiagHistorySize);
-}
-
-static void AppendPhysicsDiagLine(std::string& output, const char* label, const PhysicsDiagSample& s)
-{
-	LARGE_INTEGER frequency{};
-	QueryPerformanceFrequency(&frequency);
-	const double qpcToUs = frequency.QuadPart > 0 ? 1000000.0 / static_cast<double>(frequency.QuadPart) : 0.0;
-	const double prepUs = s.prepQpc * qpcToUs;
-	const double originalUs = s.originalQpc * qpcToUs;
-	const double restoreUs = s.restoreQpc * qpcToUs;
-	const double avgOriginalUs = s.tickCalls ? originalUs / s.tickCalls : 0.0;
-	const double avgPrepUs = s.blendCalls ? prepUs / s.blendCalls : 0.0;
-	const double avgRestoreUs = s.blendCalls ? restoreUs / s.blendCalls : 0.0;
-
-	char line[1200];
-	const int length = sprintf_s(line,
-		"%s interval=%llums world=%llu steps=%llu | particle_sync=%llu fetched=%llu particle_tick=%llu ticked=%llu blended=%llu blend_calls=%llu | particle_time_us: prep=%.1f (avg %.2f/call) original=%.1f (avg %.2f/call) restore=%.1f (avg %.2f/call) | cloth_calls=%llu cloth_vertices=%llu | skin_calls=%llu cloth_pos_vertices=%llu cloth_normal_vertices=%llu softbody_vertices=%llu\r\n",
-		label,
-		static_cast<unsigned long long>(s.endMs - s.startMs),
-		static_cast<unsigned long long>(s.world),
-		static_cast<unsigned long long>(s.steps),
-		static_cast<unsigned long long>(s.syncCalls),
-		static_cast<unsigned long long>(s.fetched),
-		static_cast<unsigned long long>(s.tickCalls),
-		static_cast<unsigned long long>(s.ticked),
-		static_cast<unsigned long long>(s.blended),
-		static_cast<unsigned long long>(s.blendCalls),
-		prepUs, avgPrepUs, originalUs, avgOriginalUs, restoreUs, avgRestoreUs,
-		static_cast<unsigned long long>(s.clothCalls),
-		static_cast<unsigned long long>(s.clothVerts),
-		static_cast<unsigned long long>(s.skinCalls),
-		static_cast<unsigned long long>(s.skinPos),
-		static_cast<unsigned long long>(s.skinNorm),
-		static_cast<unsigned long long>(s.softVerts));
-
-	if (length > 0)
-		output.append(line, static_cast<size_t>(length));
-}
-
-static void WritePhysicsDiagnosticsSnapshot(ULONGLONG now)
-{
-	// Preserve the unfinished interval too, so the snapshot reaches right up to the key press.
-	PhysicsDiagSample current = TakePhysicsDiagSample(now);
-
-	std::string output;
-	output.reserve(8192);
-	char header[160];
-	const int headerLength = sprintf_s(header,
-		"\r\n=== USER SNAPSHOT: F10 pressed at %llu ms (history: previous ~3 seconds) ===\r\n",
-		static_cast<unsigned long long>(now));
-	if (headerLength > 0)
-		output.append(header, static_cast<size_t>(headerLength));
-
-	const size_t first = (physicsDiagHistoryNext + PhysicsDiagHistorySize - physicsDiagHistoryCount) % PhysicsDiagHistorySize;
-	for (size_t i = 0; i < physicsDiagHistoryCount; i++)
-	{
-		char label[32];
-		sprintf_s(label, "history[-%llu]", static_cast<unsigned long long>(physicsDiagHistoryCount - i));
-		AppendPhysicsDiagLine(output, label, physicsDiagHistory[(first + i) % PhysicsDiagHistorySize]);
-	}
-
-	if (current.endMs > current.startMs)
-		AppendPhysicsDiagLine(output, "pressed_interval", current);
-
-	const std::string path = SystemHelper::GetModulePath() + "\\MadnessPatch-Physics.log";
-	HANDLE file = CreateFileA(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-	if (file != INVALID_HANDLE_VALUE)
-	{
-		DWORD written = 0;
-		WriteFile(file, output.data(), static_cast<DWORD>(output.size()), &written, nullptr);
-		CloseHandle(file);
-	}
-}
-
-static void HandlePhysicsDiagnosticsHotkey()
+static void FlushPhysicsDiagnostics()
 {
 	if (!PhysicsDiagnostics)
 		return;
 
-	static bool wasDown = false;
-	const bool isDown = (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
+	static ULONGLONG lastFlush = GetTickCount64();
+	static ULONGLONG totalSeconds = 0;
+	static volatile LONG flushLock = 0;
 	const ULONGLONG now = GetTickCount64();
+	if (now - lastFlush < 1000 || InterlockedCompareExchange(&flushLock, 1, 0) != 0)
+		return;
 
-	SamplePhysicsDiagnostics(now);
-	if (isDown && !wasDown)
-		WritePhysicsDiagnosticsSnapshot(now);
+	const ULONGLONG elapsed = now - lastFlush;
+	lastFlush = now;
+	const auto world = diagWorldCalls.exchange(0);
+	const auto steps = diagPhysicsSteps.exchange(0);
+	const auto syncCalls = diagParticleSyncCalls.exchange(0);
+	const auto fetched = diagParticlesFetched.exchange(0);
+	const auto tickCalls = diagParticleTickCalls.exchange(0);
+	const auto ticked = diagParticlesTicked.exchange(0);
+	const auto blended = diagParticlesBlended.exchange(0);
+	const auto clothCalls = diagClothCalls.exchange(0);
+	const auto clothVerts = diagClothVertices.exchange(0);
+	const auto skinCalls = diagSkinCalls.exchange(0);
+	const auto skinPos = diagSkinPositionVertices.exchange(0);
+	const auto skinNorm = diagSkinNormalVertices.exchange(0);
+	const auto softVerts = diagSoftBodyVertices.exchange(0);
 
-	wasDown = isDown;
+	char line[1024];
+	const int length = sprintf_s(line,
+		"[%llu ms] world=%llu steps=%llu alpha=%.3f | particle_sync=%llu fetched=%llu particle_tick=%llu ticked=%llu blended=%llu | cloth_calls=%llu cloth_vertices=%llu | skin_calls=%llu cloth_pos_vertices=%llu cloth_normal_vertices=%llu softbody_vertices=%llu\r\n",
+		static_cast<unsigned long long>(totalSeconds += elapsed),
+		static_cast<unsigned long long>(world),
+		static_cast<unsigned long long>(steps),
+		g_State.physSceneAlpha,
+		static_cast<unsigned long long>(syncCalls),
+		static_cast<unsigned long long>(fetched),
+		static_cast<unsigned long long>(tickCalls),
+		static_cast<unsigned long long>(ticked),
+		static_cast<unsigned long long>(blended),
+		static_cast<unsigned long long>(clothCalls),
+		static_cast<unsigned long long>(clothVerts),
+		static_cast<unsigned long long>(skinCalls),
+		static_cast<unsigned long long>(skinPos),
+		static_cast<unsigned long long>(skinNorm),
+		static_cast<unsigned long long>(softVerts));
+
+	if (length > 0)
+	{
+		const std::string path = SystemHelper::GetModulePath() + "\\MadnessPatch-Physics.log";
+		HANDLE file = CreateFileA(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (file != INVALID_HANDLE_VALUE)
+		{
+			DWORD written = 0;
+			WriteFile(file, line, static_cast<DWORD>(length), &written, nullptr);
+			CloseHandle(file);
+		}
+	}
+
+	InterlockedExchange(&flushLock, 0);
 }
 
 static bool StillThere(const GravityActor& g)
@@ -246,7 +155,7 @@ static void __fastcall TickWorldRBPhys_Hook(UWorld* world, void*, float DeltaSec
 	if (PhysicsDiagnostics)
 	{
 		diagWorldCalls.fetch_add(1, std::memory_order_relaxed);
-		HandlePhysicsDiagnosticsHotkey();
+		FlushPhysicsDiagnostics();
 	}
 	bool rolling = BeforeRBPhysTick();
 	particleStep = g_State.physSceneStep;
@@ -1013,7 +922,8 @@ static void __fastcall PhysXParticleSync_Hook(uint32_t* psys, void*)
 
 static void __fastcall PhysXParticleTick_Hook(uint32_t* psys, void*, float DeltaTime)
 {
-	if (PhysicsDiagnostics)
+	const bool diagnostics = PhysicsDiagnostics;
+	if (diagnostics)
 		diagParticleTickCalls.fetch_add(1, std::memory_order_relaxed);
 	auto it = particlePoses.end();
 	if (g_State.physSceneStepped && particleAlpha < 1.0f)
@@ -1024,19 +934,24 @@ static void __fastcall PhysXParticleTick_Hook(uint32_t* psys, void*, float Delta
 	auto* particles = reinterpret_cast<PhysXParticle*>(psys[3]);
 	if (it == particlePoses.end() || it->second.step != particleStep || it->second.fluid != psys[1] || !particles)
 	{
+		const uint64_t originalStart = diagnostics ? PhysicsDiagQpc() : 0;
 		PhysXParticleTick.unsafe_thiscall<void>(psys, DeltaTime);
+		if (diagnostics)
+			diagParticleOriginalQpc.fetch_add(PhysicsDiagQpc() - originalStart, std::memory_order_relaxed);
 		return;
 	}
 
 	ParticleSystemPoses& st = it->second;
 	const int32_t count = std::min(st.stepped, static_cast<int32_t>(psys[11]));
-	if (PhysicsDiagnostics && count > 0)
+	if (diagnostics && count > 0)
 		diagParticlesTicked.fetch_add(static_cast<uint64_t>(count), std::memory_order_relaxed);
 	if (count > 0 && blendedParticles.capacity() < static_cast<size_t>(count))
 	{
 		blendedParticles.reserve(static_cast<size_t>(count));
 	}
 	blendedParticles.clear();
+
+	const uint64_t prepStart = diagnostics ? PhysicsDiagQpc() : 0;
 	for (int32_t i = 0; i < count; i++)
 	{
 		PhysXParticle& p = particles[i];
@@ -1051,18 +966,28 @@ static void __fastcall PhysXParticleTick_Hook(uint32_t* psys, void*, float Delta
 		p.Vel = pose.prevVel + (pose.currVel - pose.prevVel) * particleAlpha;
 		blendedParticles.push_back(i);
 	}
-
-	if (PhysicsDiagnostics && !blendedParticles.empty())
+	if (diagnostics)
+	{
+		diagParticlePrepQpc.fetch_add(PhysicsDiagQpc() - prepStart, std::memory_order_relaxed);
+		if (!blendedParticles.empty())
+			diagParticleBlendCalls.fetch_add(1, std::memory_order_relaxed);
 		diagParticlesBlended.fetch_add(blendedParticles.size(), std::memory_order_relaxed);
+	}
 
+	const uint64_t originalStart = diagnostics ? PhysicsDiagQpc() : 0;
 	PhysXParticleTick.unsafe_thiscall<void>(psys, DeltaTime);
+	if (diagnostics)
+		diagParticleOriginalQpc.fetch_add(PhysicsDiagQpc() - originalStart, std::memory_order_relaxed);
 
+	const uint64_t restoreStart = diagnostics ? PhysicsDiagQpc() : 0;
 	for (int32_t i : blendedParticles)
 	{
 		const ParticlePose& pose = st.poses[particles[i].Id];
 		particles[i].Pos = pose.curr;
 		particles[i].Vel = pose.currVel;
 	}
+	if (diagnostics)
+		diagParticleRestoreQpc.fetch_add(PhysicsDiagQpc() - restoreStart, std::memory_order_relaxed);
 }
 
 static void __fastcall PhysXEmitterStepSize_Hook(uint8_t* emitter, void*, float DeltaTime)
