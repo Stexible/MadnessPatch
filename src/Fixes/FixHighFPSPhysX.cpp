@@ -570,6 +570,14 @@ static void __fastcall ApexClothWrite_Hook(uint32_t* thisPtr, int, uint8_t* data
 		alpha = 1.0f;
 	}
 
+	// At full blend the source buffer already contains st.curr. Avoid copying
+	// every vertex into the scratch buffer when the interpolated result is identical.
+	if (alpha >= 1.0f)
+	{
+		ApexClothWrite.unsafe_thiscall<void>(thisPtr, data, firstVertex, numVerts);
+		return;
+	}
+
 	std::vector<float>& out = st.scratch[st.flip];
 	st.flip ^= 1;
 
