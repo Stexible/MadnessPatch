@@ -1,5 +1,6 @@
 #include "Common.hpp"
 #include "Features.hpp"
+#include "PhysicsBenchKernels.hpp"
 
 safetyhook::InlineHook GetUnrealWorldTM;
 safetyhook::InlineHook ApexBoneWrite;
@@ -795,10 +796,7 @@ static void __fastcall ApexClothWrite_Hook(uint32_t* thisPtr, int, uint8_t* data
 	std::vector<float>& out = st.scratch[st.flip];
 	st.flip ^= 1;
 
-	for (uint32_t i = 0; i < numVerts * 3; i++)
-	{
-		out[i] = st.prev[i] + (st.curr[i] - st.prev[i]) * alpha;
-	}
+	PhysicsBench::InterpolateFloat3(st.prev.data(), st.curr.data(), alpha, out.data(), static_cast<size_t>(numVerts) * 3);
 
 	*reinterpret_cast<float**>(data) = out.data();
 	*reinterpret_cast<uint32_t*>(data + 4) = 12;
@@ -1104,20 +1102,7 @@ static void __fastcall PhysXParticleTick_Hook(uint32_t* psys, void*, float Delta
 	blendedParticles.clear();
 
 	const uint64_t prepStart = diagnostics ? PhysicsDiagQpc() : 0;
-	for (int32_t i = 0; i < count; i++)
-	{
-		PhysXParticle& p = particles[i];
-		if (p.Id >= st.poses.size())
-			continue;
-
-		const ParticlePose& pose = st.poses[p.Id];
-		if (pose.step != st.step || pose.curr != p.Pos || pose.currVel != p.Vel || (pose.prev == pose.curr && pose.prevVel == pose.currVel))
-			continue;
-
-		p.Pos = pose.prev + (pose.curr - pose.prev) * particleAlpha;
-		p.Vel = pose.prevVel + (pose.currVel - pose.prevVel) * particleAlpha;
-		blendedParticles.push_back(i);
-	}
+	PhysicsBench::PrepareParticleBlend(particles, count, st.poses.data(), st.poses.size(), st.step, particleAlpha, blendedParticles);
 	if (diagnostics)
 	{
 		const uint64_t elapsed = PhysicsDiagQpc() - prepStart;
@@ -1138,12 +1123,7 @@ static void __fastcall PhysXParticleTick_Hook(uint32_t* psys, void*, float Delta
 	}
 
 	const uint64_t restoreStart = diagnostics ? PhysicsDiagQpc() : 0;
-	for (int32_t i : blendedParticles)
-	{
-		const ParticlePose& pose = st.poses[particles[i].Id];
-		particles[i].Pos = pose.curr;
-		particles[i].Vel = pose.currVel;
-	}
+	PhysicsBench::RestoreParticleBlend(particles, st.poses.data(), blendedParticles);
 	if (diagnostics)
 	{
 		const uint64_t elapsed = PhysicsDiagQpc() - restoreStart;
