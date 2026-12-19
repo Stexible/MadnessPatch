@@ -36,17 +36,67 @@ struct PhysXWorkerStartContext
 static DWORD WINAPI PhysXWorkerStartProbe(LPVOID raw)
 {
 	auto* context = static_cast<PhysXWorkerStartContext*>(raw);
-	char line[256]{};
-	sprintf_s(line, "physx-thread: worker-enter module=%s start_rva=0x%X tid=%lu parameter=%p\\r\\n",
-		context->moduleName, static_cast<unsigned>(context->startRva), GetCurrentThreadId(), context->originalParameter);
-	AppendPhysXThreadLog(line);
-
+	const DWORD tid = GetCurrentThreadId();
 	const auto originalStart = context->originalStart;
 	const auto originalParameter = context->originalParameter;
+	const char* moduleName = context->moduleName;
+	const uintptr_t startRva = context->startRva;
+
+	// PhysXCore's worker entry at RVA 0x94B50 treats the parameter as a task
+	// object and dispatches its vtable[1] method. Read that target safely so
+	// the log identifies the actual task callback, not just the generic stub.
+	uintptr_t taskVtable = 0;
+	uintptr_t taskCallback = 0;
+	SIZE_T bytesRead = 0;
+	if (originalParameter &&
+		ReadProcessMemory(GetCurrentProcess(), originalParameter, &taskVtable, sizeof(taskVtable), &bytesRead) &&
+		bytesRead == sizeof(taskVtable) && taskVtable &&
+		ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(taskVtable + sizeof(uintptr_t)),
+			&taskCallback, sizeof(taskCallback), &bytesRead) && bytesRead == sizeof(taskCallback))
+	{
+	}
+	else
+	{
+		taskVtable = 0;
+		taskCallback = 0;
+	}
+
+	char callbackInfo[96]{};
+	if (taskCallback)
+	{
+		HMODULE physx = GetModuleHandleA("PhysXCore.dll");
+		HMODULE apex = GetModuleHandleA("ApexFramework_x86.dll");
+		const uintptr_t physxBase = reinterpret_cast<uintptr_t>(physx);
+		const uintptr_t apexBase = reinterpret_cast<uintptr_t>(apex);
+		if (physx && taskCallback >= physxBase && taskCallback < physxBase + 0x381000)
+			sprintf_s(callbackInfo, " callback=PhysXCore+0x%X", static_cast<unsigned>(taskCallback - physxBase));
+		else if (apex && taskCallback >= apexBase && taskCallback < apexBase + 0x200000)
+			sprintf_s(callbackInfo, " callback=ApexFramework+0x%X", static_cast<unsigned>(taskCallback - apexBase));
+		else
+			sprintf_s(callbackInfo, " callback=%p", reinterpret_cast<void*>(taskCallback));
+	}
+	else
+	{
+		strcpy_s(callbackInfo, " callback=unreadable");
+	}
+
+	char line[384]{};
+	sprintf_s(line, "physx-thread: worker-enter module=%s start_rva=0x%X tid=%lu parameter=%p%s\\r\\n",
+		moduleName, static_cast<unsigned>(startRva), tid, originalParameter, callbackInfo);
+	AppendPhysXThreadLog(line);
+
+	LARGE_INTEGER frequency{}, started{}, finished{};
+	QueryPerformanceFrequency(&frequency);
+	QueryPerformanceCounter(&started);
 	delete context;
 	const DWORD result = originalStart(originalParameter);
+	QueryPerformanceCounter(&finished);
+	const double elapsedUs = frequency.QuadPart > 0
+		? (static_cast<double>(finished.QuadPart - started.QuadPart) * 1000000.0 / frequency.QuadPart)
+		: 0.0;
 
-	sprintf_s(line, "physx-thread: worker-exit tid=%lu result=0x%08lX\\r\\n", GetCurrentThreadId(), result);
+	sprintf_s(line, "physx-thread: worker-exit tid=%lu callback%s duration_us=%.1f result=0x%08lX\\r\\n",
+		tid, callbackInfo, elapsedUs, result);
 	AppendPhysXThreadLog(line);
 	return result;
 }
