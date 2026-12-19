@@ -56,6 +56,11 @@ static std::atomic<uint64_t> diagParticleOriginalQpc{ 0 };
 static std::atomic<uint64_t> diagParticleRestoreQpc{ 0 };
 static std::atomic<uint64_t> diagParticleSyncOriginalQpc{ 0 };
 static std::atomic<uint64_t> diagParticleSyncPatchQpc{ 0 };
+static std::atomic<uint64_t> diagParticleSyncOriginalMaxQpc{ 0 };
+static std::atomic<uint64_t> diagParticleSyncPatchMaxQpc{ 0 };
+static std::atomic<uint64_t> diagParticlePrepMaxQpc{ 0 };
+static std::atomic<uint64_t> diagParticleOriginalMaxQpc{ 0 };
+static std::atomic<uint64_t> diagParticleRestoreMaxQpc{ 0 };
 static std::atomic<uint64_t> diagClothCalls{ 0 };
 static std::atomic<uint64_t> diagClothVertices{ 0 };
 static std::atomic<uint64_t> diagSkinCalls{ 0 };
@@ -70,6 +75,8 @@ struct PhysicsDiagSample
 	uint64_t tickCalls = 0, ticked = 0, blended = 0, blendCalls = 0;
 	uint64_t prepQpc = 0, originalQpc = 0, restoreQpc = 0;
 	uint64_t syncOriginalQpc = 0, syncPatchQpc = 0;
+	uint64_t syncOriginalMaxQpc = 0, syncPatchMaxQpc = 0;
+	uint64_t prepMaxQpc = 0, originalMaxQpc = 0, restoreMaxQpc = 0;
 	uint64_t clothCalls = 0, clothVerts = 0, skinCalls = 0;
 	uint64_t skinPos = 0, skinNorm = 0, softVerts = 0;
 };
@@ -85,6 +92,14 @@ static uint64_t PhysicsDiagQpc()
 	LARGE_INTEGER value{};
 	QueryPerformanceCounter(&value);
 	return static_cast<uint64_t>(value.QuadPart);
+}
+
+static void PhysicsDiagRecordMax(std::atomic<uint64_t>& target, uint64_t value)
+{
+	uint64_t current = target.load(std::memory_order_relaxed);
+	while (current < value && !target.compare_exchange_weak(current, value, std::memory_order_relaxed))
+	{
+	}
 }
 
 static PhysicsDiagSample TakePhysicsDiagSample(ULONGLONG now)
@@ -107,6 +122,11 @@ static PhysicsDiagSample TakePhysicsDiagSample(ULONGLONG now)
 	sample.restoreQpc = diagParticleRestoreQpc.exchange(0, std::memory_order_relaxed);
 	sample.syncOriginalQpc = diagParticleSyncOriginalQpc.exchange(0, std::memory_order_relaxed);
 	sample.syncPatchQpc = diagParticleSyncPatchQpc.exchange(0, std::memory_order_relaxed);
+	sample.syncOriginalMaxQpc = diagParticleSyncOriginalMaxQpc.exchange(0, std::memory_order_relaxed);
+	sample.syncPatchMaxQpc = diagParticleSyncPatchMaxQpc.exchange(0, std::memory_order_relaxed);
+	sample.prepMaxQpc = diagParticlePrepMaxQpc.exchange(0, std::memory_order_relaxed);
+	sample.originalMaxQpc = diagParticleOriginalMaxQpc.exchange(0, std::memory_order_relaxed);
+	sample.restoreMaxQpc = diagParticleRestoreMaxQpc.exchange(0, std::memory_order_relaxed);
 	sample.clothCalls = diagClothCalls.exchange(0, std::memory_order_relaxed);
 	sample.clothVerts = diagClothVertices.exchange(0, std::memory_order_relaxed);
 	sample.skinCalls = diagSkinCalls.exchange(0, std::memory_order_relaxed);
@@ -137,13 +157,18 @@ static void AppendPhysicsDiagLine(std::string& output, const char* label, const 
 	const double restoreUs = s.restoreQpc * qpcToUs;
 	const double syncOriginalUs = s.syncOriginalQpc * qpcToUs;
 	const double syncPatchUs = s.syncPatchQpc * qpcToUs;
+	const double syncOriginalMaxUs = s.syncOriginalMaxQpc * qpcToUs;
+	const double syncPatchMaxUs = s.syncPatchMaxQpc * qpcToUs;
+	const double prepMaxUs = s.prepMaxQpc * qpcToUs;
+	const double originalMaxUs = s.originalMaxQpc * qpcToUs;
+	const double restoreMaxUs = s.restoreMaxQpc * qpcToUs;
 	const double avgOriginalUs = s.tickCalls ? originalUs / s.tickCalls : 0.0;
 	const double avgPrepUs = s.blendCalls ? prepUs / s.blendCalls : 0.0;
 	const double avgRestoreUs = s.blendCalls ? restoreUs / s.blendCalls : 0.0;
 
 	char line[1200];
 	const int length = sprintf_s(line,
-		"%s interval=%llums world=%llu steps=%llu | particle_sync=%llu fetched=%llu particle_tick=%llu ticked=%llu blended=%llu blend_calls=%llu | particle_time_us: sync_original=%.1f sync_patch=%.1f | tick_prep=%.1f (avg %.2f/call) tick_original=%.1f (avg %.2f/call) tick_restore=%.1f (avg %.2f/call) | cloth_calls=%llu cloth_vertices=%llu | skin_calls=%llu cloth_pos_vertices=%llu cloth_normal_vertices=%llu softbody_vertices=%llu\r\n",
+		"%s interval=%llums world=%llu steps=%llu | particle_sync=%llu fetched=%llu particle_tick=%llu ticked=%llu blended=%llu blend_calls=%llu | particle_time_us: sync_original=%.1f (max %.1f) sync_patch=%.1f (max %.1f) | tick_prep=%.1f (avg %.2f/call max %.1f) tick_original=%.1f (avg %.2f/call max %.1f) tick_restore=%.1f (avg %.2f/call max %.1f) | cloth_calls=%llu cloth_vertices=%llu | skin_calls=%llu cloth_pos_vertices=%llu cloth_normal_vertices=%llu softbody_vertices=%llu\r\n",
 		label,
 		static_cast<unsigned long long>(s.endMs - s.startMs),
 		static_cast<unsigned long long>(s.world),
@@ -154,7 +179,9 @@ static void AppendPhysicsDiagLine(std::string& output, const char* label, const 
 		static_cast<unsigned long long>(s.ticked),
 		static_cast<unsigned long long>(s.blended),
 		static_cast<unsigned long long>(s.blendCalls),
-		syncOriginalUs, syncPatchUs, prepUs, avgPrepUs, originalUs, avgOriginalUs, restoreUs, avgRestoreUs,
+		syncOriginalUs, syncOriginalMaxUs, syncPatchUs, syncPatchMaxUs,
+		prepUs, avgPrepUs, prepMaxUs, originalUs, avgOriginalUs, originalMaxUs,
+		restoreUs, avgRestoreUs, restoreMaxUs,
 		static_cast<unsigned long long>(s.clothCalls),
 		static_cast<unsigned long long>(s.clothVerts),
 		static_cast<unsigned long long>(s.skinCalls),
@@ -952,14 +979,22 @@ static void __fastcall PhysXParticleSync_Hook(uint32_t* psys, void*)
 	const uint64_t originalStart = diagnostics ? PhysicsDiagQpc() : 0;
 	PhysXParticleSync.unsafe_thiscall<void>(psys);
 	if (diagnostics)
-		diagParticleSyncOriginalQpc.fetch_add(PhysicsDiagQpc() - originalStart, std::memory_order_relaxed);
+	{
+		const uint64_t elapsed = PhysicsDiagQpc() - originalStart;
+		diagParticleSyncOriginalQpc.fetch_add(elapsed, std::memory_order_relaxed);
+		PhysicsDiagRecordMax(diagParticleSyncOriginalMaxQpc, elapsed);
+	}
 	const uint64_t patchStart = diagnostics ? PhysicsDiagQpc() : 0;
 
 	auto* particles = reinterpret_cast<PhysXParticle*>(psys[3]);
 	if (!g_State.physSceneStepped || !particles)
 	{
 		if (diagnostics)
-			diagParticleSyncPatchQpc.fetch_add(PhysicsDiagQpc() - patchStart, std::memory_order_relaxed);
+		{
+			const uint64_t elapsed = PhysicsDiagQpc() - patchStart;
+			diagParticleSyncPatchQpc.fetch_add(elapsed, std::memory_order_relaxed);
+			PhysicsDiagRecordMax(diagParticleSyncPatchMaxQpc, elapsed);
+		}
 		return;
 	}
 
@@ -1026,7 +1061,11 @@ static void __fastcall PhysXParticleSync_Hook(uint32_t* psys, void*)
 		}
 	}
 	if (diagnostics)
-		diagParticleSyncPatchQpc.fetch_add(PhysicsDiagQpc() - patchStart, std::memory_order_relaxed);
+	{
+		const uint64_t elapsed = PhysicsDiagQpc() - patchStart;
+		diagParticleSyncPatchQpc.fetch_add(elapsed, std::memory_order_relaxed);
+		PhysicsDiagRecordMax(diagParticleSyncPatchMaxQpc, elapsed);
+	}
 }
 
 static void __fastcall PhysXParticleTick_Hook(uint32_t* psys, void*, float DeltaTime)
@@ -1046,7 +1085,11 @@ static void __fastcall PhysXParticleTick_Hook(uint32_t* psys, void*, float Delta
 		const uint64_t originalStart = diagnostics ? PhysicsDiagQpc() : 0;
 		PhysXParticleTick.unsafe_thiscall<void>(psys, DeltaTime);
 		if (diagnostics)
-			diagParticleOriginalQpc.fetch_add(PhysicsDiagQpc() - originalStart, std::memory_order_relaxed);
+		{
+			const uint64_t elapsed = PhysicsDiagQpc() - originalStart;
+			diagParticleOriginalQpc.fetch_add(elapsed, std::memory_order_relaxed);
+			PhysicsDiagRecordMax(diagParticleOriginalMaxQpc, elapsed);
+		}
 		return;
 	}
 
@@ -1077,7 +1120,9 @@ static void __fastcall PhysXParticleTick_Hook(uint32_t* psys, void*, float Delta
 	}
 	if (diagnostics)
 	{
-		diagParticlePrepQpc.fetch_add(PhysicsDiagQpc() - prepStart, std::memory_order_relaxed);
+		const uint64_t elapsed = PhysicsDiagQpc() - prepStart;
+		diagParticlePrepQpc.fetch_add(elapsed, std::memory_order_relaxed);
+		PhysicsDiagRecordMax(diagParticlePrepMaxQpc, elapsed);
 		if (!blendedParticles.empty())
 			diagParticleBlendCalls.fetch_add(1, std::memory_order_relaxed);
 		diagParticlesBlended.fetch_add(blendedParticles.size(), std::memory_order_relaxed);
@@ -1086,7 +1131,11 @@ static void __fastcall PhysXParticleTick_Hook(uint32_t* psys, void*, float Delta
 	const uint64_t originalStart = diagnostics ? PhysicsDiagQpc() : 0;
 	PhysXParticleTick.unsafe_thiscall<void>(psys, DeltaTime);
 	if (diagnostics)
-		diagParticleOriginalQpc.fetch_add(PhysicsDiagQpc() - originalStart, std::memory_order_relaxed);
+	{
+		const uint64_t elapsed = PhysicsDiagQpc() - originalStart;
+		diagParticleOriginalQpc.fetch_add(elapsed, std::memory_order_relaxed);
+		PhysicsDiagRecordMax(diagParticleOriginalMaxQpc, elapsed);
+	}
 
 	const uint64_t restoreStart = diagnostics ? PhysicsDiagQpc() : 0;
 	for (int32_t i : blendedParticles)
@@ -1096,7 +1145,11 @@ static void __fastcall PhysXParticleTick_Hook(uint32_t* psys, void*, float Delta
 		particles[i].Vel = pose.currVel;
 	}
 	if (diagnostics)
-		diagParticleRestoreQpc.fetch_add(PhysicsDiagQpc() - restoreStart, std::memory_order_relaxed);
+	{
+		const uint64_t elapsed = PhysicsDiagQpc() - restoreStart;
+		diagParticleRestoreQpc.fetch_add(elapsed, std::memory_order_relaxed);
+		PhysicsDiagRecordMax(diagParticleRestoreMaxQpc, elapsed);
+	}
 }
 
 static void __fastcall PhysXEmitterStepSize_Hook(uint8_t* emitter, void*, float DeltaTime)
