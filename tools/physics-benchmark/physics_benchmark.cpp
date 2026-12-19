@@ -50,14 +50,15 @@ static Stats Summarize(std::vector<double> values)
 	return s;
 }
 
-template<class Fn>
-static Stats Measure(int warmup, int samples, Fn&& fn)
+template<class Setup, class Fn>
+static Stats Measure(int warmup, int samples, Setup&& setup, Fn&& fn)
 {
-	for(int i=0;i<warmup;i++) fn();
+	for(int i=0;i<warmup;i++){ setup(); fn(); }
 	std::vector<double> us;
 	us.reserve(samples);
 	for(int i=0;i<samples;i++)
 	{
+		setup();
 		auto a=Clock::now(); fn(); auto b=Clock::now();
 		us.push_back(std::chrono::duration<double,std::micro>(b-a).count());
 	}
@@ -114,15 +115,22 @@ int main(int argc,char**argv)
 		<<std::setw(11)<<"mean"<<std::setw(11)<<"p50"<<std::setw(11)<<"p95"<<std::setw(11)<<"p99"<<std::setw(11)<<"max"<<"\n";
 
 	Print("particle prepare",particleCount,Measure(warmup,samples,[&]{
+		for(size_t i=0;i<particles.size();i++){ particles[i].Pos=poses[i].curr; particles[i].Vel=poses[i].currVel; if(i%4==0){particles[i].Pos=poses[i].prev;particles[i].Vel=poses[i].prevVel;} }
+	},[&]{
 		PhysicsBench::PrepareParticleBlend(particles.data(),static_cast<int32_t>(particles.size()),poses.data(),poses.size(),1,0.5f,blended);
 	}));
 	Print("particle restore",blended.size(),Measure(warmup,samples,[&]{
+		for(size_t i=0;i<particles.size();i++){ particles[i].Pos=poses[i].prev; particles[i].Vel=poses[i].prevVel; }
+		PhysicsBench::PrepareParticleBlend(particles.data(),static_cast<int32_t>(particles.size()),poses.data(),poses.size(),1,0.5f,blended);
+	},[&]{
 		PhysicsBench::RestoreParticleBlend(particles.data(),poses.data(),blended);
 	}));
-	Print("cloth interpolate",clothVertices,Measure(warmup,samples,[&]{
+	Print("cloth interpolate",clothVertices,Measure(warmup,samples,[]{},[&]{
 		PhysicsBench::InterpolateFloat3(clothPrev.data(),clothCurr.data(),0.5f,clothOut.data(),clothOut.size());
 	}));
 	Print("combined",particleCount+clothVertices,Measure(warmup,samples,[&]{
+		for(size_t i=0;i<particles.size();i++){ particles[i].Pos=poses[i].curr; particles[i].Vel=poses[i].currVel; if(i%4==0){particles[i].Pos=poses[i].prev;particles[i].Vel=poses[i].prevVel;} }
+	},[&]{
 		PhysicsBench::PrepareParticleBlend(particles.data(),static_cast<int32_t>(particles.size()),poses.data(),poses.size(),1,0.5f,blended);
 		PhysicsBench::RestoreParticleBlend(particles.data(),poses.data(),blended);
 		PhysicsBench::InterpolateFloat3(clothPrev.data(),clothCurr.data(),0.5f,clothOut.data(),clothOut.size());
