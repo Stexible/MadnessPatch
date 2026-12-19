@@ -2,6 +2,105 @@
 #include "Features.hpp"
 #include "PhysicsBenchKernels.hpp"
 
+#include <intrin.h>
+
+// Read-only probe: record worker threads created by PhysXCore without changing
+// the scheduler, task order, affinity, or thread parameters.
+static safetyhook::InlineHook PhysXCreateThreadApi{};
+static volatile LONG physxThreadLogLock = 0;
+
+static void AppendPhysXThreadLog(const char* line)
+{
+	while (InterlockedCompareExchange(&physxThreadLogLock, 1, 0) != 0)
+		Sleep(0);
+
+	const std::string path = SystemHelper::GetModulePath() + "\\MadnessPatch-Physics.log";
+	HANDLE file = CreateFileA(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (file != INVALID_HANDLE_VALUE)
+	{
+		DWORD written = 0;
+		WriteFile(file, line, static_cast<DWORD>(strlen(line)), &written, nullptr);
+		CloseHandle(file);
+	}
+	InterlockedExchange(&physxThreadLogLock, 0);
+}
+
+static HANDLE WINAPI PhysXCreateThread_Hook(
+	LPSECURITY_ATTRIBUTES attributes,
+	SIZE_T stackSize,
+	LPTHREAD_START_ROUTINE startAddress,
+	LPVOID parameter,
+	DWORD creationFlags,
+	LPDWORD threadId)
+{
+	const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+	HANDLE thread = PhysXCreateThreadApi.stdcall<HANDLE, LPSECURITY_ATTRIBUTES, SIZE_T, LPTHREAD_START_ROUTINE, LPVOID, DWORD, LPDWORD>(
+		attributes, stackSize, startAddress, parameter, creationFlags, threadId);
+
+	if (PhysicsDiagnostics)
+	{
+		HMODULE core = GetModuleHandleA("PhysXCore.dll");
+		if (core)
+		{
+			const uintptr_t base = reinterpret_cast<uintptr_t>(core);
+			const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+			if (dos->e_magic == IMAGE_DOS_SIGNATURE)
+			{
+				const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
+				const uintptr_t end = base + nt->OptionalHeader.SizeOfImage;
+				if (caller >= base && caller < end)
+				{
+					const uintptr_t start = reinterpret_cast<uintptr_t>(startAddress);
+					const bool startInCore = start >= base && start < end;
+					char line[320]{};
+					sprintf_s(line,
+						"physx-thread: CreateThread caller_rva=0x%X start=%p%s%X stack=0x%llX flags=0x%X tid=%lu result=%s\\r\\n",
+						static_cast<unsigned>(caller - base),
+						startAddress,
+						startInCore ? " start_rva=0x" : " start_rva=external:",
+						startInCore ? static_cast<unsigned>(start - base) : 0u,
+						static_cast<unsigned long long>(stackSize),
+						creationFlags,
+						threadId ? *threadId : 0u,
+						thread ? "ok" : "failed");
+					AppendPhysXThreadLog(line);
+				}
+			}
+		}
+	}
+
+	return thread;
+}
+
+static void InstallPhysXThreadDiagnostics()
+{
+	static bool installed = false;
+	if (installed || !PhysicsDiagnostics)
+		return;
+	installed = true;
+
+	PhysXCreateThreadApi = HookHelper::CreateHookAPI(L"kernel32.dll", "CreateThread", &PhysXCreateThread_Hook);
+
+	HMODULE core = GetModuleHandleA("PhysXCore.dll");
+	if (core)
+	{
+		const uintptr_t base = reinterpret_cast<uintptr_t>(core);
+		const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+		if (dos->e_magic == IMAGE_DOS_SIGNATURE)
+		{
+			const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
+			char line[192]{};
+			sprintf_s(line, "physx-thread: probe installed core_base=%p image_size=0x%X timestamp=0x%08X\\r\\n",
+				reinterpret_cast<void*>(base), nt->OptionalHeader.SizeOfImage, nt->FileHeader.TimeDateStamp);
+			AppendPhysXThreadLog(line);
+		}
+	}
+	else
+	{
+		AppendPhysXThreadLog("physx-thread: probe installed; waiting for PhysXCore.dll load\\r\\n");
+	}
+}
+
 safetyhook::InlineHook GetUnrealWorldTM;
 safetyhook::InlineHook ApexBoneWrite;
 safetyhook::InlineHook ApexClothWrite;
@@ -1148,6 +1247,8 @@ void InstallPhysXStepping()
 	static bool installed = false;
 	if (installed) return;
 	installed = true;
+
+	InstallPhysXThreadDiagnostics();
 
 	TickWorldRBPhys = HookHelper::CreateHook((void*)GetAddress(Addr::TickWorldRBPhys), &TickWorldRBPhys_Hook);
 	AddRBGravAndDamping = HookHelper::CreateHook((void*)GetAddress(Addr::AddRBGravAndDamping), &AddRBGravAndDamping_Hook);
