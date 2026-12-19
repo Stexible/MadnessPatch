@@ -1,0 +1,57 @@
+name: Physics kernel benchmark
+
+on:
+  push:
+    branches:
+      - rx570-optimization
+    paths:
+      - 'include/PhysicsBenchKernels.hpp'
+      - 'tools/physics-benchmark/**'
+      - '.github/workflows/physics-benchmark.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: physics-benchmark-linux-x64
+            executable: physics-benchmark
+          - os: windows-latest
+            artifact: physics-benchmark-windows-x64
+            executable: physics-benchmark.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S tools/physics-benchmark -B build/physics-benchmark -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build/physics-benchmark --config Release --parallel
+      - name: Run smoke test
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            ./build/physics-benchmark/Release/physics-benchmark.exe --samples 20 --warmup 5
+          else
+            ./build/physics-benchmark/physics-benchmark --samples 20 --warmup 5
+          fi
+      - name: Stage executable
+        shell: bash
+        run: |
+          mkdir -p dist
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp build/physics-benchmark/Release/physics-benchmark.exe dist/
+          else
+            cp build/physics-benchmark/physics-benchmark dist/
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
