@@ -119,9 +119,9 @@ int main(int argc,char**argv)
 	},[&]{
 		PhysicsBench::PrepareParticleBlend(particles.data(),static_cast<int32_t>(particles.size()),poses.data(),poses.size(),1,0.5f,blended);
 	}));
-	Print("particle restore",blended.size(),Measure(warmup,samples,[&]{
-		for(size_t i=0;i<particles.size();i++){ particles[i].Pos=poses[i].prev; particles[i].Vel=poses[i].prevVel; }
-		PhysicsBench::PrepareParticleBlend(particles.data(),static_cast<int32_t>(particles.size()),poses.data(),poses.size(),1,0.5f,blended);
+	Print("particle restore",particleCount,Measure(warmup,samples,[&]{
+		blended.clear();
+		for(size_t i=0;i<particles.size();i++) blended.push_back(static_cast<int32_t>(i));
 	},[&]{
 		PhysicsBench::RestoreParticleBlend(particles.data(),poses.data(),blended);
 	}));
