@@ -25,6 +25,32 @@ static void AppendPhysXThreadLog(const char* line)
 	InterlockedExchange(&physxThreadLogLock, 0);
 }
 
+struct PhysXWorkerStartContext
+{
+	LPTHREAD_START_ROUTINE originalStart = nullptr;
+	LPVOID originalParameter = nullptr;
+	const char* moduleName = nullptr;
+	uintptr_t startRva = 0;
+};
+
+static DWORD WINAPI PhysXWorkerStartProbe(LPVOID raw)
+{
+	auto* context = static_cast<PhysXWorkerStartContext*>(raw);
+	char line[256]{};
+	sprintf_s(line, "physx-thread: worker-enter module=%s start_rva=0x%X tid=%lu parameter=%p\\r\\n",
+		context->moduleName, static_cast<unsigned>(context->startRva), GetCurrentThreadId(), context->originalParameter);
+	AppendPhysXThreadLog(line);
+
+	const auto originalStart = context->originalStart;
+	const auto originalParameter = context->originalParameter;
+	delete context;
+	const DWORD result = originalStart(originalParameter);
+
+	sprintf_s(line, "physx-thread: worker-exit tid=%lu result=0x%08lX\\r\\n", GetCurrentThreadId(), result);
+	AppendPhysXThreadLog(line);
+	return result;
+}
+
 static HANDLE WINAPI PhysXCreateThread_Hook(
 	LPSECURITY_ATTRIBUTES attributes,
 	SIZE_T stackSize,
@@ -34,8 +60,45 @@ static HANDLE WINAPI PhysXCreateThread_Hook(
 	LPDWORD threadId)
 {
 	const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+	const char* workerModuleName = nullptr;
+	uintptr_t workerModuleBase = 0;
+	const char* moduleNames[] = { "PhysXCore.dll", "ApexFramework_x86.dll" };
+	const uintptr_t start = reinterpret_cast<uintptr_t>(startAddress);
+	for (const char* moduleName : moduleNames)
+	{
+		HMODULE module = GetModuleHandleA(moduleName);
+		if (!module)
+			continue;
+		const uintptr_t base = reinterpret_cast<uintptr_t>(module);
+		const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+		if (dos->e_magic != IMAGE_DOS_SIGNATURE)
+			continue;
+		const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
+		if (start >= base && start < base + nt->OptionalHeader.SizeOfImage)
+		{
+			workerModuleName = moduleName;
+			workerModuleBase = base;
+			break;
+		}
+	}
+
+	PhysXWorkerStartContext* context = nullptr;
+	LPTHREAD_START_ROUTINE actualStart = startAddress;
+	LPVOID actualParameter = parameter;
+	if (workerModuleName && PhysicsDiagnostics)
+	{
+		context = new (std::nothrow) PhysXWorkerStartContext{ startAddress, parameter, workerModuleName, start - workerModuleBase };
+		if (context)
+		{
+			actualStart = &PhysXWorkerStartProbe;
+			actualParameter = context;
+		}
+	}
+
 	HANDLE thread = PhysXCreateThreadApi.stdcall<HANDLE, LPSECURITY_ATTRIBUTES, SIZE_T, LPTHREAD_START_ROUTINE, LPVOID, DWORD, LPDWORD>(
-		attributes, stackSize, startAddress, parameter, creationFlags, threadId);
+		attributes, stackSize, actualStart, actualParameter, creationFlags, threadId);
+	if (!thread)
+		delete context;
 
 	if (PhysicsDiagnostics)
 	{
