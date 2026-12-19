@@ -57,15 +57,15 @@ static HANDLE WINAPI PhysXCreateThread_Hook(
 					if (startInCore)
 					{
 						sprintf_s(line,
-							"physx-thread: CreateThread caller_rva=0x%X start_rva=0x%X stack=0x%llX flags=0x%X tid=%lu result=%s\\r\\n",
+							"physx-thread: CreateThread caller_rva=0x%X start_rva=0x%X stack=0x%llX flags=0x%X tid=%lu result=%s\r\n",
 							static_cast<unsigned>(caller - base), static_cast<unsigned>(start - base),
 							static_cast<unsigned long long>(stackSize), creationFlags, id, thread ? "ok" : "failed");
 					}
 					else
 					{
 						sprintf_s(line,
-							"physx-thread: CreateThread caller_rva=0x%X start_external=%p stack=0x%llX flags=0x%X tid=%lu result=%s\\r\\n",
-							static_cast<unsigned>(caller - base), startAddress,
+							"physx-thread: CreateThread caller_rva=0x%X start_external=%p stack=0x%llX flags=0x%X tid=%lu result=%s\r\n",
+							static_cast<unsigned>(caller - base), reinterpret_cast<void*>(startAddress),
 							static_cast<unsigned long long>(stackSize), creationFlags, id, thread ? "ok" : "failed");
 					}
 					AppendPhysXThreadLog(line);
@@ -95,14 +95,14 @@ static void InstallPhysXThreadDiagnostics()
 		{
 			const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
 			char line[192]{};
-			sprintf_s(line, "physx-thread: probe installed core_base=%p image_size=0x%X timestamp=0x%08X\\r\\n",
+			sprintf_s(line, "physx-thread: probe installed core_base=%p image_size=0x%X timestamp=0x%08X\r\n",
 				reinterpret_cast<void*>(base), nt->OptionalHeader.SizeOfImage, nt->FileHeader.TimeDateStamp);
 			AppendPhysXThreadLog(line);
 		}
 	}
 	else
 	{
-		AppendPhysXThreadLog("physx-thread: probe installed; waiting for PhysXCore.dll load\\r\\n");
+		AppendPhysXThreadLog("physx-thread: probe installed; waiting for PhysXCore.dll load\r\n");
 	}
 }
 
