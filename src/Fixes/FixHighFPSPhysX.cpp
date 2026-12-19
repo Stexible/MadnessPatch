@@ -82,6 +82,46 @@ static HANDLE WINAPI PhysXCreateThread_Hook(
 	return thread;
 }
 
+static safetyhook::InlineHook PhysXSetAffinityApi{};
+
+static DWORD_PTR WINAPI PhysXSetAffinity_Hook(HANDLE thread, DWORD_PTR affinityMask)
+{
+	const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+	const DWORD_PTR previousMask = PhysXSetAffinityApi.stdcall<DWORD_PTR, HANDLE, DWORD_PTR>(thread, affinityMask);
+
+	if (PhysicsDiagnostics)
+	{
+		const char* moduleNames[] = { "PhysXCore.dll", "ApexFramework_x86.dll" };
+		for (const char* moduleName : moduleNames)
+		{
+			HMODULE module = GetModuleHandleA(moduleName);
+			if (!module)
+				continue;
+
+			const uintptr_t base = reinterpret_cast<uintptr_t>(module);
+			const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+			if (dos->e_magic != IMAGE_DOS_SIGNATURE)
+				continue;
+
+			const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
+			const uintptr_t end = base + nt->OptionalHeader.SizeOfImage;
+			if (caller < base || caller >= end)
+				continue;
+
+			char line[256]{};
+			sprintf_s(line,
+				"physx-thread: affinity module=%s caller_rva=0x%X tid=%lu mask=0x%08lX previous=0x%08lX result=%s\r\n",
+				moduleName, static_cast<unsigned>(caller - base), GetThreadId(thread),
+				static_cast<unsigned long>(affinityMask), static_cast<unsigned long>(previousMask),
+				previousMask ? "ok" : "failed");
+			AppendPhysXThreadLog(line);
+			break;
+		}
+	}
+
+	return previousMask;
+}
+
 static void InstallPhysXThreadDiagnostics()
 {
 	static bool installed = false;
@@ -90,6 +130,7 @@ static void InstallPhysXThreadDiagnostics()
 	installed = true;
 
 	PhysXCreateThreadApi = HookHelper::CreateHookAPI(L"kernel32.dll", "CreateThread", &PhysXCreateThread_Hook);
+	PhysXSetAffinityApi = HookHelper::CreateHookAPI(L"kernel32.dll", "SetThreadAffinityMask", &PhysXSetAffinity_Hook);
 
 	const char* moduleNames[] = { "PhysXCore.dll", "ApexFramework_x86.dll" };
 	for (const char* moduleName : moduleNames)
