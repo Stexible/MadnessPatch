@@ -53,16 +53,21 @@ static HANDLE WINAPI PhysXCreateThread_Hook(
 					const uintptr_t start = reinterpret_cast<uintptr_t>(startAddress);
 					const bool startInCore = start >= base && start < end;
 					char line[320]{};
-					sprintf_s(line,
-						"physx-thread: CreateThread caller_rva=0x%X start=%p%s%X stack=0x%llX flags=0x%X tid=%lu result=%s\\r\\n",
-						static_cast<unsigned>(caller - base),
-						startAddress,
-						startInCore ? " start_rva=0x" : " start_rva=external:",
-						startInCore ? static_cast<unsigned>(start - base) : 0u,
-						static_cast<unsigned long long>(stackSize),
-						creationFlags,
-						threadId ? *threadId : 0u,
-						thread ? "ok" : "failed");
+					const DWORD id = thread && threadId ? *threadId : 0u;
+					if (startInCore)
+					{
+						sprintf_s(line,
+							"physx-thread: CreateThread caller_rva=0x%X start_rva=0x%X stack=0x%llX flags=0x%X tid=%lu result=%s\\r\\n",
+							static_cast<unsigned>(caller - base), static_cast<unsigned>(start - base),
+							static_cast<unsigned long long>(stackSize), creationFlags, id, thread ? "ok" : "failed");
+					}
+					else
+					{
+						sprintf_s(line,
+							"physx-thread: CreateThread caller_rva=0x%X start_external=%p stack=0x%llX flags=0x%X tid=%lu result=%s\\r\\n",
+							static_cast<unsigned>(caller - base), startAddress,
+							static_cast<unsigned long long>(stackSize), creationFlags, id, thread ? "ok" : "failed");
+					}
 					AppendPhysXThreadLog(line);
 				}
 			}
