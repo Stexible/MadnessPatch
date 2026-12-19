@@ -39,38 +39,43 @@ static HANDLE WINAPI PhysXCreateThread_Hook(
 
 	if (PhysicsDiagnostics)
 	{
-		HMODULE core = GetModuleHandleA("PhysXCore.dll");
-		if (core)
+		const char* moduleNames[] = { "PhysXCore.dll", "ApexFramework_x86.dll" };
+		for (const char* moduleName : moduleNames)
 		{
-			const uintptr_t base = reinterpret_cast<uintptr_t>(core);
+			HMODULE module = GetModuleHandleA(moduleName);
+			if (!module)
+				continue;
+
+			const uintptr_t base = reinterpret_cast<uintptr_t>(module);
 			const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-			if (dos->e_magic == IMAGE_DOS_SIGNATURE)
+			if (dos->e_magic != IMAGE_DOS_SIGNATURE)
+				continue;
+
+			const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
+			const uintptr_t end = base + nt->OptionalHeader.SizeOfImage;
+			if (caller < base || caller >= end)
+				continue;
+
+			const uintptr_t start = reinterpret_cast<uintptr_t>(startAddress);
+			const bool startInModule = start >= base && start < end;
+			char line[384]{};
+			const DWORD id = thread && threadId ? *threadId : 0u;
+			if (startInModule)
 			{
-				const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
-				const uintptr_t end = base + nt->OptionalHeader.SizeOfImage;
-				if (caller >= base && caller < end)
-				{
-					const uintptr_t start = reinterpret_cast<uintptr_t>(startAddress);
-					const bool startInCore = start >= base && start < end;
-					char line[320]{};
-					const DWORD id = thread && threadId ? *threadId : 0u;
-					if (startInCore)
-					{
-						sprintf_s(line,
-							"physx-thread: CreateThread caller_rva=0x%X start_rva=0x%X stack=0x%llX flags=0x%X tid=%lu result=%s\r\n",
-							static_cast<unsigned>(caller - base), static_cast<unsigned>(start - base),
-							static_cast<unsigned long long>(stackSize), creationFlags, id, thread ? "ok" : "failed");
-					}
-					else
-					{
-						sprintf_s(line,
-							"physx-thread: CreateThread caller_rva=0x%X start_external=%p stack=0x%llX flags=0x%X tid=%lu result=%s\r\n",
-							static_cast<unsigned>(caller - base), reinterpret_cast<void*>(startAddress),
-							static_cast<unsigned long long>(stackSize), creationFlags, id, thread ? "ok" : "failed");
-					}
-					AppendPhysXThreadLog(line);
-				}
+				sprintf_s(line,
+					"physx-thread: module=%s caller_rva=0x%X start_rva=0x%X stack=0x%llX flags=0x%X tid=%lu result=%s\r\n",
+					moduleName, static_cast<unsigned>(caller - base), static_cast<unsigned>(start - base),
+					static_cast<unsigned long long>(stackSize), creationFlags, id, thread ? "ok" : "failed");
 			}
+			else
+			{
+				sprintf_s(line,
+					"physx-thread: module=%s caller_rva=0x%X start_external=%p stack=0x%llX flags=0x%X tid=%lu result=%s\r\n",
+					moduleName, static_cast<unsigned>(caller - base), reinterpret_cast<void*>(startAddress),
+					static_cast<unsigned long long>(stackSize), creationFlags, id, thread ? "ok" : "failed");
+			}
+			AppendPhysXThreadLog(line);
+			break;
 		}
 	}
 
@@ -86,23 +91,23 @@ static void InstallPhysXThreadDiagnostics()
 
 	PhysXCreateThreadApi = HookHelper::CreateHookAPI(L"kernel32.dll", "CreateThread", &PhysXCreateThread_Hook);
 
-	HMODULE core = GetModuleHandleA("PhysXCore.dll");
-	if (core)
+	const char* moduleNames[] = { "PhysXCore.dll", "ApexFramework_x86.dll" };
+	for (const char* moduleName : moduleNames)
 	{
-		const uintptr_t base = reinterpret_cast<uintptr_t>(core);
+		HMODULE module = GetModuleHandleA(moduleName);
+		if (!module)
+			continue;
+
+		const uintptr_t base = reinterpret_cast<uintptr_t>(module);
 		const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-		if (dos->e_magic == IMAGE_DOS_SIGNATURE)
-		{
-			const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
-			char line[192]{};
-			sprintf_s(line, "physx-thread: probe installed core_base=%p image_size=0x%X timestamp=0x%08X\r\n",
-				reinterpret_cast<void*>(base), nt->OptionalHeader.SizeOfImage, nt->FileHeader.TimeDateStamp);
-			AppendPhysXThreadLog(line);
-		}
-	}
-	else
-	{
-		AppendPhysXThreadLog("physx-thread: probe installed; waiting for PhysXCore.dll load\r\n");
+		if (dos->e_magic != IMAGE_DOS_SIGNATURE)
+			continue;
+
+		const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
+		char line[224]{};
+		sprintf_s(line, "physx-thread: probe installed module=%s base=%p image_size=0x%X timestamp=0x%08X\r\n",
+			moduleName, reinterpret_cast<void*>(base), nt->OptionalHeader.SizeOfImage, nt->FileHeader.TimeDateStamp);
+		AppendPhysXThreadLog(line);
 	}
 }
 
