@@ -131,6 +131,29 @@ static DWORD WINAPI PhysXWorkerStartProbe(LPVOID raw)
 	return result;
 }
 
+static volatile LONG physxTaskProbeState = 0;
+
+static void InstallPhysXTaskProbeIfLoaded()
+{
+	if (InterlockedCompareExchange(&physxTaskProbeState, 1, 0) != 0)
+		return;
+
+	HMODULE physx = GetModuleHandleA("PhysXCore.dll");
+	if (!physx)
+	{
+		InterlockedExchange(&physxTaskProbeState, 0);
+		return;
+	}
+
+	PhysXSceneTask = HookHelper::CreateHook(
+		reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(physx) + 0x10E720),
+		&PhysXSceneTask_Hook);
+
+	char line[192]{};
+	sprintf_s(line, "physx-task: probe install-attempt routine=PhysXCore+0x10E720 base=%p threshold_us=500\\r\\n", physx);
+	AppendPhysXThreadLog(line);
+}
+
 static HANDLE WINAPI PhysXCreateThread_Hook(
 	LPSECURITY_ATTRIBUTES attributes,
 	SIZE_T stackSize,
@@ -139,6 +162,7 @@ static HANDLE WINAPI PhysXCreateThread_Hook(
 	DWORD creationFlags,
 	LPDWORD threadId)
 {
+	InstallPhysXTaskProbeIfLoaded();
 	const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
 	const char* workerModuleName = nullptr;
 	uintptr_t workerModuleBase = 0;
@@ -275,11 +299,7 @@ static void InstallPhysXThreadDiagnostics()
 	PhysXCreateThreadApi = HookHelper::CreateHookAPI(L"kernel32.dll", "CreateThread", &PhysXCreateThread_Hook);
 	PhysXSetAffinityApi = HookHelper::CreateHookAPI(L"kernel32.dll", "SetThreadAffinityMask", &PhysXSetAffinity_Hook);
 
-	if (HMODULE physx = GetModuleHandleA("PhysXCore.dll"))
-	{
-		PhysXSceneTask = HookHelper::CreateHook(reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(physx) + 0x10E720), &PhysXSceneTask_Hook);
-		AppendPhysXThreadLog("physx-task: probe installed routine=PhysXCore+0x10E720 threshold_us=500\\r\\n");
-	}
+	InstallPhysXTaskProbeIfLoaded();
 
 	const char* moduleNames[] = { "PhysXCore.dll", "ApexFramework_x86.dll" };
 	for (const char* moduleName : moduleNames)
