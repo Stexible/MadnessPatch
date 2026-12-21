@@ -7,7 +7,36 @@
 // Read-only probe: record worker threads created by PhysXCore without changing
 // the scheduler, task order, affinity, or thread parameters.
 static safetyhook::InlineHook PhysXCreateThreadApi{};
+static safetyhook::InlineHook PhysXSceneTask{};
 static volatile LONG physxThreadLogLock = 0;
+
+static void WINAPI PhysXSceneTask_Hook(void* scene)
+{
+	LARGE_INTEGER started{}, finished{}, frequency{};
+	QueryPerformanceCounter(&started);
+	PhysXSceneTask.stdcall<void, void*>(scene);
+	QueryPerformanceCounter(&finished);
+
+	const uint64_t elapsedTicks = static_cast<uint64_t>(finished.QuadPart - started.QuadPart);
+	if (PhysicsDiagnostics && elapsedTicks)
+	{
+		static LARGE_INTEGER cachedFrequency{};
+		if (!cachedFrequency.QuadPart)
+			QueryPerformanceFrequency(&cachedFrequency);
+		const double elapsedUs = cachedFrequency.QuadPart > 0
+			? static_cast<double>(elapsedTicks) * 1000000.0 / cachedFrequency.QuadPart
+			: 0.0;
+
+		// Keep the hot path quiet: only report calls taking at least 0.5 ms.
+		if (elapsedUs >= 500.0)
+		{
+			char line[256]{};
+			sprintf_s(line, "physx-task: routine=PhysXCore+0x10E720 tid=%lu scene=%p duration_us=%.1f\\r\\n",
+				GetCurrentThreadId(), scene, elapsedUs);
+			AppendPhysXThreadLog(line);
+		}
+	}
+}
 
 static void AppendPhysXThreadLog(const char* line)
 {
@@ -244,6 +273,12 @@ static void InstallPhysXThreadDiagnostics()
 
 	PhysXCreateThreadApi = HookHelper::CreateHookAPI(L"kernel32.dll", "CreateThread", &PhysXCreateThread_Hook);
 	PhysXSetAffinityApi = HookHelper::CreateHookAPI(L"kernel32.dll", "SetThreadAffinityMask", &PhysXSetAffinity_Hook);
+
+	if (HMODULE physx = GetModuleHandleA("PhysXCore.dll"))
+	{
+		PhysXSceneTask = HookHelper::CreateHook(reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(physx) + 0x10E720), &PhysXSceneTask_Hook);
+		AppendPhysXThreadLog("physx-task: probe installed routine=PhysXCore+0x10E720 threshold_us=500\\r\\n");
+	}
 
 	const char* moduleNames[] = { "PhysXCore.dll", "ApexFramework_x86.dll" };
 	for (const char* moduleName : moduleNames)
