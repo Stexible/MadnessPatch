@@ -9,10 +9,11 @@
 static safetyhook::InlineHook PhysXCreateThreadApi{};
 static safetyhook::InlineHook PhysXSceneTask{};
 static volatile LONG physxThreadLogLock = 0;
+static void AppendPhysXThreadLog(const char* line);
 
 static void WINAPI PhysXSceneTask_Hook(void* scene)
 {
-	LARGE_INTEGER started{}, finished{}, frequency{};
+	LARGE_INTEGER started{}, finished{};
 	QueryPerformanceCounter(&started);
 	PhysXSceneTask.stdcall<void, void*>(scene);
 	QueryPerformanceCounter(&finished);
