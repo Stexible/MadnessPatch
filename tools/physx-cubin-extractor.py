@@ -23,23 +23,41 @@ def cstr(buf: bytes, off: int) -> str:
 def parse_elf(data: bytes):
     if len(data) < 52 or data[:7] != ELF_MAGIC + b"\x01\x01\x01":
         raise ValueError("not a 32-bit little-endian ELF")
+
     e_type, machine = struct.unpack_from("<HH", data, 16)
+    phoff, shoff = struct.unpack_from("<II", data, 28)
     e_flags = struct.unpack_from("<I", data, 36)[0]
-    shoff = struct.unpack_from("<I", data, 32)[0]
-    shentsize, shnum, shstrndx = struct.unpack_from("<HHH", data, 46)
-    if machine != CUDA_ELF_MACHINE or shentsize != 40 or not shnum or shstrndx >= shnum:
+    ehsize, phentsize, phnum, shentsize, shnum, shstrndx = struct.unpack_from(
+        "<HHHHHH", data, 40
+    )
+    if machine != CUDA_ELF_MACHINE or ehsize < 52 or shentsize != 40 or not shnum:
         raise ValueError("not a supported NVIDIA cubin ELF")
+    if shstrndx >= shnum:
+        raise ValueError("invalid ELF section-name string table index")
+
+    # The ELF object's extent includes its header tables, not just section payloads.
+    end = max(ehsize, shoff + shentsize * shnum)
+    if phnum:
+        if phentsize < 32:
+            raise ValueError("invalid ELF program-header entry size")
+        end = max(end, phoff + phentsize * phnum)
+    if end > len(data):
+        raise ValueError("truncated ELF header tables")
 
     sections = [
         struct.unpack_from("<IIIIIIIIII", data, shoff + i * shentsize)
         for i in range(shnum)
     ]
+    for section in sections:
+        if section[1] != 8:  # SHT_NOBITS has no file payload.
+            section_end = section[4] + section[5]
+            if section_end > len(data):
+                raise ValueError("truncated ELF section payload")
+            end = max(end, section_end)
+
     shstr_hdr = sections[shstrndx]
     shstr = data[shstr_hdr[4]:shstr_hdr[4] + shstr_hdr[5]]
     names = [cstr(shstr, section[0]) for section in sections]
-    end = max([52] + [
-        section[4] + section[5] for section in sections if section[1] != 8
-    ])
 
     symbols = []
     for section in sections:
@@ -67,7 +85,7 @@ def parse_elf(data: bytes):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("dll", type=Path, help="Alice PhysXCore.dll")
+    parser.add_argument("dll", type=Path, help="PhysXCore.dll")
     parser.add_argument("-o", "--output", type=Path, default=Path("physx-cubins"))
     args = parser.parse_args()
 
